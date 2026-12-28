@@ -161,7 +161,9 @@ function buildEngine(templatePath, indexPath) {
               CONTEXT_CORR: typeof CONTEXT_CORR !== 'undefined' ? CONTEXT_CORR : null,
               buildNight: typeof buildNight !== 'undefined' ? buildNight : null,
               nyeSet3Size: typeof nyeSet3Size !== 'undefined' ? nyeSet3Size : null,
-              songOfTheYear: typeof songOfTheYear !== 'undefined' ? songOfTheYear : null };
+              songOfTheYear: typeof songOfTheYear !== 'undefined' ? songOfTheYear : null,
+              showDate: typeof showDate !== 'undefined' ? showDate : null,
+              escHtml: typeof escHtml !== 'undefined' ? escHtml : null };
   `);
   const api = mod();
   api.__missing__ = missing;

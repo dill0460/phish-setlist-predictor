@@ -141,33 +141,28 @@ def in_excluded_range(d):
 
 
 # ----------------------------------------------------------------------------
-# TWO time zones, on purpose. They do different jobs and must not be merged.
+# TWO clocks, on purpose. They do different jobs and must not be merged.
 #
 # DISPLAY = EASTERN. Every clock time a visitor reads is Eastern. It is the band's home zone
 # and where most of the audience is, and one zone everywhere beats a mix.
 #
-# THE DATE BOUNDARY = MOUNTAIN, and this one is not a style choice. A Phish show on calendar
-# date D — anywhere in North America — starts and ends inside date D in Mountain time. An 8pm
-# ET show ends ~11:30pm ET, which is 9:30pm MT, still D. A 10pm PT show ends ~12:30am PT, which
-# is 1:30am MT on D+1. So "shows dated before today in Mountain time" is exactly "shows that
-# have finished", with no hour-of-day special-casing.
+# THE SHOW DAY = the date it is 8 hours 30 minutes behind UTC. The show dated D is "tonight's
+# show" until 08:30 UTC on D+1, and only then does it count as finished. 08:30 UTC is 1:30am
+# Pacific in summer and 12:30am in winter, after any North American show has ended, and it is
+# before the daily build at 09:00 UTC, so last night's show is always in this morning's build.
 #
-# Doing the boundary in Eastern would REGRESS the v16 bug for west-coast shows: an 8pm PT show
-# is 11pm ET on D, and by 9:30pm PT it is 12:30am ET on D+1 — so mid-show, "today" in Eastern
-# has already rolled over and the in-progress setlist would fall INSIDE the stats window,
-# double-suppressing (gap 0.445x AND run-repeat 0.02x) every song already played that night.
-# phish.net also dates a show by its local start date, which Mountain tracks and Eastern does
-# not. Display and boundaries are different problems; only the display moved.
+# This boundary used to be midnight MOUNTAIN, on the claim that a show anywhere in North America
+# ends inside its own date there. A West Coast show does not: it runs to about 12:20am Mountain.
+# So a rebuild in that last hour (an upload, a manual run) filed a half-played show as finished
+# history: its setlist was graded for good with the encore missing, and the songs played after
+# that moment were not ruled out of the next night's call. Midnight Eastern is worse still (the
+# v16 bug: mid-show for every time zone but Eastern). The offset is fixed, not a named zone, so
+# daylight saving cannot move it across the 09:00 UTC build.
+#
+# snapshot.js / live.js (showDay in grade.js) and the page (showDate) use the same rule.
 # ----------------------------------------------------------------------------
-TZ_NAME = "America/Denver"          # date boundary only
+SHOW_DAY_ENDS_UTC = timedelta(hours=8, minutes=30)
 DISPLAY_TZ_NAME = "America/New_York"  # every clock time a human sees
-
-try:
-    from zoneinfo import ZoneInfo
-    _TZ = ZoneInfo(TZ_NAME)
-except Exception:                       # no tzdata on the runner — fall back to fixed MST
-    _TZ = timezone(timedelta(hours=-7))
-    print(f"  ! {TZ_NAME} unavailable; falling back to fixed UTC-7", file=sys.stderr)
 
 try:
     from zoneinfo import ZoneInfo as _ZI
@@ -177,9 +172,10 @@ except Exception:                       # no tzdata — fall back to fixed EST
     print(f"  ! {DISPLAY_TZ_NAME} unavailable; falling back to fixed UTC-5", file=sys.stderr)
 
 
-def now_mt():
-    """The DATE-BOUNDARY clock. Use for 'which shows have finished', never for display."""
-    return datetime.now(timezone.utc).astimezone(_TZ)
+def show_day(now=None):
+    """The SHOW-DAY clock, as an ISO date. Use for 'which shows have finished', never for display."""
+    now = now or datetime.now(timezone.utc)
+    return (now.astimezone(timezone.utc) - SHOW_DAY_ENDS_UTC).date().isoformat()
 
 
 def now_et():
@@ -190,18 +186,12 @@ def now_et():
 # ----------------------------------------------------------------------------
 # The corpus cutoff: which shows count as HISTORY.
 #
-# phish.net posts a setlist live, song by song, while the show is still going. The build
-# used to run at 03:00 UTC — 23:00 US/Eastern the SAME evening, mid-show — so on a show
-# night it ingested a partial setlist for a show that had not finished, put it inside the
-# stats window, and then double-suppressed every song already played that night: the gap
-# multiplier knocked them to 0.445x AND the run-repeat rule to 0.02x. The header read
-# "97 songs already played" against 86 across the four prior nights. Silent, and it
-# recurred every show night.
-#
-# Using the MOUNTAIN date removes the problem by construction (see the note above): a show
-# dated D has finished well before D+1 begins in MT, so "< today in MT" is exactly
-# "finished shows only", and last night's show is in the corpus for this morning's build —
-# which is what the 0.02x run-repeat rule needs on a multi-night run.
+# phish.net posts a setlist live, song by song, while the show is still going. A build that
+# takes in a show before it has finished puts a partial setlist inside the stats window and
+# double-suppresses every song already played that night (the gap multiplier AND the run-repeat
+# rule), and anything graded from it is graded short. So history is "shows dated before the
+# current show day" (see above): finished shows only, and last night's show is in this morning's
+# build, which is what the run-repeat rule needs on a multi-night run.
 #
 # One constant, used by BOTH the history filter and the upcoming filter — if they disagree,
 # a show in progress falls out of both lists and vanishes from the site entirely.
@@ -213,7 +203,7 @@ def _cutoff():
     override = os.environ.get("CORPUS_CUTOFF", "").strip()
     if override:
         return override
-    return now_mt().date().isoformat()
+    return show_day()
 
 
 CUTOFF = _cutoff()
@@ -244,14 +234,18 @@ def fetch_setlists():
     if not PHISHNET_KEY:
         sys.exit("PHISHNET_API_KEY is not set. Get a key at https://phish.net/api/keys")
     rows = []
-    this_year = now_mt().year
+    this_year = int(show_day()[:4])
     for year in range(FIRST_YEAR, this_year + 1):
         url = f"https://api.phish.net/v5/setlists/showyear/{year}.json?apikey={PHISHNET_KEY}"
         try:
             payload = get_json(url)
         except Exception as e:
-            print(f"  ! {year}: {e}", file=sys.stderr)
-            continue
+            # A year that will not download used to be skipped with a warning, and the site was
+            # then built, published and used to lock the next official call from a history with
+            # a hole in it (every gap count wrong, last night's show ungradeable). Stopping
+            # leaves yesterday's site up, which is correct; tomorrow's build tries again.
+            sys.exit(f"phish.net did not return {year} after 3 tries ({e}); refusing to build from a "
+                     f"history with a year missing. Nothing was changed. Run the build again later.")
         data = (payload or {}).get("data") or []
         rows.extend(data)
         print(f"  {year}: {len(data)} rows")
@@ -343,15 +337,29 @@ def fetch_upcoming(recent_shows=None):
     # from the stats window AND still present as the prediction target — using two different
     # notions of "today" here would drop it from both.
     today = CUTOFF
-    this_year = now_mt().year
-    raw = []
+    this_year = int(today[:4])
+    raw, failed = [], []
     for year in (this_year, this_year + 1):
         url = f"https://api.phish.net/v5/shows/showyear/{year}.json?apikey={PHISHNET_KEY}&order_by=showdate"
         try:
             payload = get_json(url, tries=2)
-        except Exception:
+        except Exception as e:
+            failed.append(f"{year} ({e})")
             continue
         raw.extend((payload or {}).get("data") or [])
+    if failed:
+        # Half a schedule is worse than yesterday's. With this year's request failing and next
+        # year's working, the list began with a show from NEXT year, snapshot.js took it for the
+        # next show, and an official call was locked for it with the shows in between unplayed.
+        # Keep the last good schedule (minus the shows that have since happened); with none
+        # saved, list nothing for a day rather than something wrong.
+        prev = saved_table("upcoming") or []
+        out = [{k: s.get(k) or "" for k in ("date", "venue", "city", "state", "tour")}
+               for s in prev if (s.get("date") or "") >= today]
+        print(f"  ! schedule request failed for {', '.join(failed)}: "
+              f"{'keeping the last good schedule' if out else 'no saved schedule, listing no upcoming shows'}",
+              file=sys.stderr)
+        return finish_upcoming(out, recent_shows)
     if not any((r.get("showdate") or "") >= today for r in raw):
         for url in [
             f"https://api.phish.net/v5/shows/showdate_gt/{today}.json?apikey={PHISHNET_KEY}&order_by=showdate",
@@ -381,6 +389,13 @@ def fetch_upcoming(recent_shows=None):
                     "state": r.get("state") or r.get("country") or "",
                     # the shows endpoint calls it tour_name; the setlists endpoint, tourname
                     "tour": r.get("tour_name") or r.get("tourname") or ""})
+    return finish_upcoming(out, recent_shows)
+
+
+def finish_upcoming(out, recent_shows=None):
+    """Run positions for a list of scheduled shows (dicts with date, venue, city, state, tour)."""
+    if not out:
+        return []
     # Prepend the tail of real history so a run already underway (night 1 already happened)
     # is recognized as continuing rather than mistaken for a fresh opening night.
     context = [{"date": s["date"], "venue": s["venue"]} for s in (recent_shows or [])[-6:]]
@@ -710,6 +725,15 @@ def mine_longsongs(raw, durations, thresh=10.0, since=None):
         print(f"  {key}: {100 * c[0] / tot:.1f}% of sets have no {thresh:.0f}+ min song")
     out["thresh"] = thresh
     return out
+
+
+def embed_json(obj):
+    """JSON for writing into the page. "<" goes in as \\u003c, which means the same thing to
+    JSON.parse and to JavaScript but can never start "</script>", "<!--" or an HTML tag, whatever
+    a song or venue name coming from phish.net contains. Used for EVERY value put in the page:
+    only three of them used to be escaped (and only "</"), while venue names in the schedule and
+    the prediction log, and song names in the pair tables, went into the script as they came."""
+    return json.dumps(obj, separators=(",", ":")).replace("<", "\\u003c")
 
 
 def build_stamp(template_text):
@@ -1273,7 +1297,7 @@ def mine_run_debt(raw, modern="2009-01-01", anchor="Tweezer", dep="Tweezer Repri
     cont = any(u.get("venue") == venues[last[-1]] and 0 < (to_d(u["date"]) - to_d(last[-1])).days <= 3
                for u in (upcoming or []))
     if not upcoming:
-        t = today or now_mt().date()
+        t = today or to_d(show_day())
         cont = (t - to_d(last[-1])).days <= 3
     if cont:
         runs = runs[:-1]
@@ -1640,7 +1664,7 @@ def main():
     try:
         with open(os.path.join(HERE, "data", "live_setlist.json"), encoding="utf-8") as f:
             cand = json.load(f)
-        if cand.get("date") == now_mt().date().isoformat():
+        if cand.get("date") == show_day():
             live = cand
             print(f"  live setlist: {len(live.get('sids') or [])} songs so far ({live['date']})")
         else:
@@ -1651,13 +1675,12 @@ def main():
         print(f"  ! live setlist unreadable ({e}) — continuing without it", file=sys.stderr)
 
     print("Rendering index.html...")
-    esc = lambda s: s.replace("</", "<\\/")
-    j = lambda o: json.dumps(o, separators=(",", ":"))
+    j = embed_json
     html = open(TEMPLATE, encoding="utf-8").read()
     for k, v in {
-        "__SHOWS_JSON__": esc(j(shows_list)),
-        "__SONGS_JSON__": esc(j(songs)),
-        "__PLAYS_JSON__": esc(j(plays)),
+        "__SHOWS_JSON__": j(shows_list),
+        "__SONGS_JSON__": j(songs),
+        "__PLAYS_JSON__": j(plays),
         "__PAIRS_JSON__": j(pairs),
         "__COOL_JSON__": j(cool),
         "__BUILD_STAMP__": build_stamp(html),

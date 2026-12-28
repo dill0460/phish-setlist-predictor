@@ -443,6 +443,160 @@ check('Halloween leaves set 2 to the musical costume', () => {
 });
 
 // ---------------------------------------------------------------------------
+console.log('\n— official call —');
+
+const CON = require('./consensus.js');
+// Small made-up ids for the pair rules, so these checks do not depend on tonight's data.
+const FAKE_ID = { "Mike's Song": 1, 'I Am Hydrogen': 2, 'Weekapaug Groove': 3, 'Tweezer': 4, 'Tweezer Reprise': 5,
+                  'The Horse': 6, 'Silent in the Morning': 7 };
+const fakeIdOf = nm => (FAKE_ID[nm] != null ? FAKE_ID[nm] : null);
+
+check('a set closes on the song most often drawn as its closer', () => {
+  // four songs for set 1: 11 is the usual opener, 13 the usual closer
+  const stat = new Map([[11, { n: 9, open1: 9, close1: 0 }], [12, { n: 9, open1: 0, close1: 1 }],
+                        [13, { n: 9, open1: 0, close1: 7 }], [14, { n: 9, open1: 0, close1: 3 }]]);
+  const out = CON.orderSet([12, 14, 11, 13], stat, 'open1', 'close1', '1');
+  if (out[0] !== 11) return `opener is ${out[0]}, expected 11`;
+  return out[out.length - 1] !== 13 ? `closer is ${out[out.length - 1]}, expected 13 (drawn as closer 7 times)` : null;
+});
+
+check('a Reprise owed to a set-3 Tweezer is seated in the encore', () => {
+  // [set 1, set 2, set 3, encore] — Tweezer (4) in set 3, no Reprise (5) anywhere
+  const arrs = [[10, 11], [12, 13], [14, 4, 15], [16, 17]];
+  CON.completePairs(arrs, fakeIdOf);
+  if (!arrs[3].includes(5)) return `Reprise landed in ${JSON.stringify(arrs)}, not the encore`;
+  return arrs[2].includes(5) ? 'Reprise was put in set 3' : null;
+});
+
+check('a Reprise called before its set-3 Tweezer moves to the encore', () => {
+  const arrs = [[10, 5, 11], [12, 13], [14, 4, 15], [16, 17]];
+  CON.enforceChains(arrs, fakeIdOf);
+  const all = arrs.flat();
+  if (new Set(all).size !== all.length || all.length !== 10) return `songs changed: ${JSON.stringify(arrs)}`;
+  return arrs[3][arrs[3].length - 1] !== 5 ? `Reprise is not the encore finale: ${JSON.stringify(arrs)}` : null;
+});
+
+check('a committed call hands every set it has to the pair rules', () => {
+  const nye = { s1: [1], s2: [2], s3: [3], e: [4] }, plain = { s1: [1], s2: [2], e: [4] };
+  const a = CON.officialArrays(nye), b = CON.officialArrays(plain);
+  if (a.length !== 4 || a[0] !== nye.s1 || a[1] !== nye.s2 || a[2] !== nye.s3 || a[3] !== nye.e) return 'a NYE call must give [s1, s2, s3, e], the same arrays';
+  return (b.length !== 3 || b[2] !== plain.e) ? 'an ordinary call must give [s1, s2, e]' : null;
+});
+
+// The official call for recent three-set nights (NYE, Halloween), made exactly as snapshot.js
+// makes it (seeded from the date), predicted from the show before.
+const THREE_SET_CALLS = (() => {
+  const restore = keepSettings();
+  const out = [];
+  for (const s of E.SHOWS.filter(x => x.date >= '2009-01-01' && /-(12-31|10-31)$/.test(x.date)).slice(-10)) {
+    asTarget(s.date);
+    out.push([s.date, CON.buildConsensus(E, { draws: 150, seed: CON.hashSeed(s.date) })]);
+  }
+  restore();
+  return out;
+})();
+const setsOf = con => [['s1', con.set1], ['s2', con.set2], ['s3', con.set3 || []], ['e', con.encore]];
+
+check('the official call never lists a song twice on a three-set night', () => {
+  for (const [date, con] of THREE_SET_CALLS) {
+    const names = setsOf(con).flatMap(([, a]) => a.map(x => x.name));
+    const dup = names.find((n, i) => names.indexOf(n) !== i);
+    if (dup) return `${date}: ${dup} is called twice`;
+  }
+  return null;
+});
+
+check('Mike\'s Song and Weekapaug Groove share a set on a three-set night', () => {
+  for (const [date, con] of THREE_SET_CALLS) {
+    const where = nm => (setsOf(con).find(([, a]) => a.some(x => x.name === nm)) || [null])[0];
+    const m = where("Mike's Song"), w = where('Weekapaug Groove');
+    if (m && w && m !== w) return `${date}: Mike's Song in ${m}, Weekapaug Groove in ${w}`;
+  }
+  return null;
+});
+
+check('a NYE call still opens set 3 with Auld Lang Syne', () => {
+  for (const [date, con] of THREE_SET_CALLS) {
+    if (con.special !== 'nye' || !con.set3.length) continue;
+    if (con.set3[0].name !== 'Auld Lang Syne') return `${date}: set 3 opens with ${con.set3[0].name}`;
+  }
+  return null;
+});
+
+// ---------------------------------------------------------------------------
+console.log('\n— track record rules —');
+
+const REC = require('./grade.js');
+const at = iso => Date.parse(iso);
+
+check('a show day lasts until 08:30 UTC the next morning', () => {
+  // 07:10 UTC is ten past midnight Mountain: a West Coast show dated the 30th is still playing
+  if (REC.showDay(at('2026-12-31T07:10:00Z')) !== '2026-12-30') return `07:10 UTC gave ${REC.showDay(at('2026-12-31T07:10:00Z'))}`;
+  if (REC.showDay(at('2026-07-19T06:50:00Z')) !== '2026-07-18') return `summer 06:50 UTC gave ${REC.showDay(at('2026-07-19T06:50:00Z'))}`;
+  // the daily build runs at 09:00 UTC and must see last night's show as finished
+  return REC.showDay(at('2026-12-31T09:00:00Z')) !== '2026-12-31' ? `09:00 UTC gave ${REC.showDay(at('2026-12-31T09:00:00Z'))}` : null;
+});
+
+check('a call can be re-made until 17:00 UTC on show day, never after', () => {
+  const e = { date: '2026-12-30', graded: false };
+  if (!REC.canRefresh(e, at('2026-12-28T09:00:00Z'))) return 'two days before the show: should be open';
+  if (!REC.canRefresh(e, at('2026-12-30T09:00:00Z'))) return 'the morning build on show day: should be open';
+  if (REC.canRefresh(e, at('2026-12-30T17:00:00Z'))) return '17:00 UTC on show day: should be locked';
+  return REC.canRefresh(e, at('2026-12-31T09:00:00Z')) ? 'the day after: should be locked' : null;
+});
+
+check('graded, skipped and backfilled calls are never re-made', () => {
+  const t = at('2026-12-28T09:00:00Z');
+  for (const extra of [{ graded: true }, { skip: true }, { backfill: true }])
+    if (REC.canRefresh(Object.assign({ date: '2026-12-30', graded: false }, extra), t)) return `${JSON.stringify(extra)} was open`;
+  return null;
+});
+
+check('re-making a call that has not changed leaves its commit stamp alone', () => {
+  const e = { date: '2026-12-30', snapAt: 'old', top20: [1, 2], open5: [1], official: { s1: [1], s2: [2], e: [3] } };
+  const changed = REC.refreshEntry(e, { top20: [1, 2], open5: [1], official: { s1: [1], s2: [2], e: [3] } }, 'new');
+  return (changed || e.snapAt !== 'old' || e.firstSnapAt) ? `changed=${changed}, snapAt=${e.snapAt}` : null;
+});
+
+check('re-making a call that changed re-stamps it and keeps the first stamp', () => {
+  const e = { date: '2026-12-30', snapAt: 'old', top20: [1, 2], open5: [1], official: { s1: [1], s2: [2], e: [3] } };
+  const changed = REC.refreshEntry(e, { top20: [1, 2], open5: [1], official: { s1: [1], s2: [9], e: [3] } }, 'new');
+  if (!changed || e.snapAt !== 'new' || e.firstSnapAt !== 'old') return `changed=${changed}, snapAt=${e.snapAt}, first=${e.firstSnapAt}`;
+  if (e.official.s2[0] !== 9) return 'the new call was not stored';
+  REC.refreshEntry(e, { top20: [1, 2], open5: [1], official: { s1: [1], s2: [8], e: [3] } }, 'newer');
+  return e.firstSnapAt !== 'old' ? 'a second change lost the first stamp' : null;
+});
+
+check('a grade can be corrected for three days after the show, then it is final', () => {
+  const e = { date: '2026-12-30', graded: true, gradedOn: '2026-12-31' };
+  if (!REC.canRegrade(e, '2026-12-31') || !REC.canRegrade(e, '2027-01-02')) return 'should still be correctable within three days';
+  if (REC.canRegrade(e, '2027-01-03')) return 'should be final after three days';
+  if (REC.canRegrade({ date: '2026-12-30', graded: true }, '2026-12-31')) return 'a row graded under the old rule must stay untouched';
+  return REC.canRegrade(Object.assign({ backfill: true }, e), '2026-12-31') ? 'backfill rows are never re-graded' : null;
+});
+
+check('the page and the scripts agree on which show is tonight', () => {
+  for (const iso of ['2026-12-31T07:10:00Z', '2026-12-31T09:00:00Z', '2026-07-19T06:50:00Z', '2026-07-19T23:30:00Z']) {
+    const page = E.showDate(new Date(iso)), script = REC.showDay(Date.parse(iso));
+    if (page !== script) return `${iso}: the page says ${page}, the scripts say ${script}`;
+  }
+  return null;
+});
+
+check('a song or venue name is shown as text, never run as HTML', () => {
+  const out = E.escHtml('<img src=x onerror=alert(1)> & "Mike\'s"');
+  if (/[<>"]/.test(out)) return `markup survived: ${out}`;
+  return E.escHtml("Mike's Song") !== 'Mike&#39;s Song' ? `plain name came out as ${E.escHtml("Mike's Song")}` : null;
+});
+
+check('text written into the page cannot open or close an HTML tag', () => {
+  const v = { venue: '</script><img src=x onerror=alert(1)>', n: 3 };
+  const out = REC.embedJson(v);
+  if (out.includes('<')) return `a "<" survived: ${out}`;
+  return JSON.parse(out).venue !== v.venue ? 'the text did not survive the round trip' : null;
+});
+
+// ---------------------------------------------------------------------------
 console.log(`\n${'='.repeat(58)}`);
 console.log(`${pass} passed, ${fail} failed, ${skip} skipped`);
 if (failures.length) {

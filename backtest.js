@@ -7,6 +7,7 @@
 //   node backtest.js --quick --realism     probabilities + realism, no official call
 //   node backtest.js --fetch-phishin       refresh the phish.in cache used for realism
 //                                          (--phishin-since YYYY-MM-DD to go further back)
+//   node backtest.js --in-sample           score the page exactly as published (see below)
 //
 // Options: --shows N (default 150)   --official N (default 60)   --draws N (default 200)
 //          --template FILE   --index FILE   --json FILE (also write the numbers as JSON)
@@ -15,7 +16,16 @@
 //
 // WALK-FORWARD, like the live site: every target show is predicted with the stats window
 // ending at the show BEFORE it, at the default settings, so nothing from the night being
-// predicted (or later) can leak in. The answer key is the setlist data already baked into
+// predicted (or later) can leak in. That has to include the LEARNED CORRECTIONS (contexts.js):
+// the ones in the published page were learned from every show, the test shows among them, so
+// scoring the page as published marks its own homework. Measured over 150 shows, that flattered
+// the top-20 number by 0.21 hits a show (6.94 as published, 6.73 with corrections learned only
+// from shows before the test window; 6.47 with none). So by default the corrections are
+// re-learned from the shows before the first test show, into a COPY of the page under
+// .backtest-cache/ (the real page and data/ are never written), and that copy is scored.
+// --in-sample scores the published page instead; its numbers are an upper bound, not a result.
+// Still not walk-forward: the tables build.py mines (pairs, the calendar-break table, running
+// order) are mined from the whole history. The answer key is the setlist data already baked into
 // index.html (phish.net). phish.in supplies what phish.net does not carry: real track
 // lengths and the running order inside each set, used only by the realism section.
 //
@@ -89,10 +99,28 @@ async function fetchPhishin() {
   console.log(`phish.in cache: ${Object.keys(cache).length} shows -> ${PHISHIN}`);
 }
 
-function main() {
+// A copy of the page whose learned corrections come only from shows before `firstDate`.
+function walkForwardIndex(firstDate) {
+  const { execFileSync } = require('child_process');
+  const out = path.join(CACHE_DIR, 'index.walkforward.html');
+  const cache = path.join(CACHE_DIR, 'context_cache.json');
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  // start from the Action's replay cache when it is there: same replays, saves several minutes
+  const shipped = path.join(HERE, 'data', 'context_cache.json');
+  if (!fs.existsSync(cache) && fs.existsSync(shipped)) fs.copyFileSync(shipped, cache);
+  console.log(`learning corrections from shows before ${firstDate} only (the first run after a template change replays every show: several minutes)`);
+  execFileSync(process.execPath, [path.join(HERE, 'contexts.js')], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+    env: Object.assign({}, process.env, { CONTEXT_UNTIL: firstDate, CONTEXT_TEMPLATE: TPL, CONTEXT_INDEX: IDX,
+                                          CONTEXT_INDEX_OUT: out, CONTEXT_CACHE: cache }),
+  });
+  return out;
+}
+
+function main(IDX_USED, corrections) {
   const t0 = Date.now();
-  const E = buildEngine(TPL, IDX);
-  const idx = fs.readFileSync(IDX, 'utf8');
+  const E = buildEngine(TPL, IDX_USED);
+  const idx = fs.readFileSync(IDX_USED, 'utf8');
   const PLAYS = JSON.parse(idx.match(/id=['"]plays-data['"][^>]*>([\s\S]*?)<\/script>/)[1]);
   const played = new Map(), slotsOf = new Map();
   for (const p of PLAYS) {
@@ -109,7 +137,7 @@ function main() {
     return tgt;
   };
   const out = { template: path.basename(TPL), index: path.basename(IDX), shows: N - first,
-                from: S[first].date, to: S[N - 1].date };
+                from: S[first].date, to: S[N - 1].date, corrections };
 
   // ---- 1. probabilities -----------------------------------------------------------------
   const edges = [0.30, 0.45, 0.60, 0.80, 1.01];
@@ -265,6 +293,7 @@ function loadPhishin(E) {
 
 function print(o) {
   console.log(`\nBACKTEST  ${o.template} on ${o.index}   ${o.shows} shows ${o.from} .. ${o.to}   (${o.seconds}s)`);
+  console.log(`  learned corrections: ${o.corrections}`);
   console.log(`\n  PROBABILITIES`);
   console.log(`    top-20 hits per show        ${o.top20.toFixed(3)}      (higher is better)`);
   console.log(`    Brier per show              ${o.brier.toFixed(3)}     (lower is better)`);
@@ -292,7 +321,14 @@ function print(o) {
   if (flag('fetch-phishin')) await fetchPhishin();
   const E0 = buildEngine(TPL, IDX);
   loadPhishin(E0);
-  const o = main();
+  // the first show any section tests: the probabilities window, or the realism window if longer
+  const N0 = E0.SHOWS.length;
+  const span = Math.max(NSHOWS, (NOFF > 0 || flag('realism')) ? 100 : 0);
+  const firstDate = E0.SHOWS[Math.max(1, N0 - span)].date;
+  const hasCorr = E0.CONTEXT_CORR != null;
+  const o = flag('in-sample') || !hasCorr
+    ? main(IDX, hasCorr ? 'as published (learned from every show, including the ones tested)' : 'none in this page')
+    : main(walkForwardIndex(firstDate), `learned from shows before ${firstDate}`);
   print(o);
   const j = opt('json', null);
   if (j) fs.writeFileSync(j, JSON.stringify(o, null, 1));

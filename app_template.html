@@ -1064,8 +1064,10 @@ const JAM_RATE = __JAMRATE_JSON__;      // share of performances flagged as a no
 const BREATHERS = new Set(__BREATHERS_JSON__);
 const UPCOMING = __UPCOMING_JSON__;     // scheduled shows from phish.net, refreshed on each build
 // The public track record. Written by snapshot.js in the Action, never by hand: each upcoming
-// show gets ONE committed official call (consensus of 500 seeded draws at default settings),
-// graded on the first build after the show, never re-rolled and never re-graded. Backfill
+// show gets ONE committed official call (consensus of 500 seeded draws at default settings).
+// A build may re-make it with the current model until 17:00 UTC on show day; from then on it is
+// locked. It is graded on the first build after the show, and the grade may follow a corrected
+// setlist for three days, after which it is final (TRACK RECORD RULES in grade.js). Backfill
 // entries were computed retroactively by the identical method and are labeled as such.
 const PRED_LOG = __PREDLOG_JSON__;
 // Tonight's setlist AS IT IS BEING PLAYED. Written by live.js on the show-night poll, which is
@@ -1911,19 +1913,21 @@ function nextShowOf(s) {
 // next when it last ran, and the page confidently targets a show that has already happened.
 // That failure is silent and it is exactly what a visitor notices first.
 //
-// This is the ONE clock on the site that is not Eastern, and it is not a style slip. A show on
-// calendar date D anywhere in North America starts AND ends inside date D in Mountain time, so
-// ">= today in MT" keeps tonight's show selected right through the encore. In Eastern, an 8pm
-// PT show crosses midnight during its second set and the page would jump to tomorrow's show
-// while tonight's was still playing. Display times are Eastern; this boundary is not.
-function showDate() {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(new Date());
-  } catch (e) {
-    return new Date().toISOString().slice(0, 10);   // no tz data: UTC is close enough to fail safe
-  }
+// This is the ONE clock on the site that is not Eastern, and it is not a style slip. The show
+// dated D is "tonight's show" until 08:30 UTC on D+1 (1:30am Pacific in summer, 12:30am in
+// winter): after any North American show has ended, and before the daily build at 09:00 UTC.
+// It used to be the Mountain date, but a West Coast show runs to about 12:20am Mountain, so the
+// page jumped to tomorrow's show during its last hour. Midnight Eastern is worse (mid-show for
+// every other zone). build.py (show_day) and the scripts (showDay in grade.js) use the same
+// rule. Display times are Eastern; this boundary is not.
+function showDate(now = new Date()) {
+  return new Date(now.getTime() - 8.5 * 3600e3).toISOString().slice(0, 10);
+}
+// Song, venue, city and tour names come from phish.net and are written into the page as HTML.
+// Everything that came from outside goes through this first, so a name is always shown as text
+// and can never be read as a tag, whatever it contains.
+function escHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 // The next show that has NOT finished — tonight's while tonight is happening. Falls back to the
 // last announced show rather than nothing, so a very stale build degrades to "wrong but sane"
@@ -3599,7 +3603,7 @@ function renderGame(rows) {
   els.gameBody.innerHTML = g.rows.map(x => `
     <tr>
       <td>${x.pos}</td>
-      <td class="song-name"><span class="songlink" data-sid="${x.song.id}">${x.song.name}</span>${x.song.cover ? ' <span class="slot-tag">non-original</span>' : ''}</td>
+      <td class="song-name"><span class="songlink" data-sid="${x.song.id}">${escHtml(x.song.name)}</span>${x.song.cover ? ' <span class="slot-tag">non-original</span>' : ''}</td>
       <td>${(x.p * 100).toFixed(1)}%</td>
       <td><b>${x.ev.toFixed(2)}</b></td>
     </tr>`).join('');
@@ -3651,11 +3655,11 @@ function render() {
                        standalone: 'Stand-alone run', dicks: "Dick's" };
   const kindBoost = r => nightKinds.reduce((m, k) => m * ((CONTEXT_CORR && CONTEXT_CORR.songs[k] && CONTEXT_CORR.songs[k][r.id]) || 1), 1);
   const favoured = nightKinds.length
-    ? rows.filter(r => r.pred >= 0.05 && kindBoost(r) >= 1.08).sort((a, b) => kindBoost(b) - kindBoost(a)).slice(0, 3).map(r => r.name)
+    ? rows.filter(r => r.pred >= 0.05 && kindBoost(r) >= 1.08).sort((a, b) => kindBoost(b) - kindBoost(a)).slice(0, 3).map(r => escHtml(r.name))
     : [];
   const kindLine = nightKinds.length
-    ? `${nightKinds.filter(k => !(k === 'standalone' && nightKinds.includes('dicks'))).map((k, i) => i && k !== 'dicks' && k !== 'nye' ? (KIND_LABEL[k] || k).toLowerCase() : (KIND_LABEL[k] || k)).join(', ')}${tgtShow && tgtShow.tour && tgtShow.tour !== NO_TOUR && nightKinds.some(k => k === 'tourOpen' || k === 'tourClose') ? ` (${tgtShow.tour})` : ''}${favoured.length ? `: these nights have historically favoured ${favoured.join(', ')}.` : '.'}`
-    : (tourOpen ? `Tour opener${tgtShow && tgtShow.tour && tgtShow.tour !== NO_TOUR ? ` (${tgtShow.tour})` : ''}: the first night of the tour.` : '');
+    ? `${nightKinds.filter(k => !(k === 'standalone' && nightKinds.includes('dicks'))).map((k, i) => i && k !== 'dicks' && k !== 'nye' ? (KIND_LABEL[k] || k).toLowerCase() : (KIND_LABEL[k] || k)).join(', ')}${tgtShow && tgtShow.tour && tgtShow.tour !== NO_TOUR && nightKinds.some(k => k === 'tourOpen' || k === 'tourClose') ? ` (${escHtml(tgtShow.tour)})` : ''}${favoured.length ? `: these nights have historically favoured ${favoured.join(', ')}.` : '.'}`
+    : (tourOpen ? `Tour opener${tgtShow && tgtShow.tour && tgtShow.tour !== NO_TOUR ? ` (${escHtml(tgtShow.tour)})` : ''}: the first night of the tour.` : '');
   LAST_CTX = { rows: new Map(rows.map(r => [r.id, r])), asOfIdx };
   const startDate = st.mode === 'rolling' ? addYears(st.end, st.years) : st.customStart;
   // Name the actual show being predicted, not just the cutoff date it comes after.
@@ -3670,8 +3674,8 @@ function render() {
   // so claiming otherwise would put the header and the model out of step.
   else if (!d && UPCOMING.length) target = UPCOMING[0];
   const targetLabel = target
-    ? `${target.venue}, ${target.city} &mdash; ${target.date}${target.runN && target.runPos && target.runPos !== 'none' ? ` (${target.runN})` : ''}`
-    : (d ? d : 'the next show (nothing announced yet)');
+    ? `${escHtml(target.venue)}, ${escHtml(target.city)} &mdash; ${escHtml(target.date)}${target.runN && target.runPos && target.runPos !== 'none' ? ` (${escHtml(target.runN)})` : ''}`
+    : (d ? escHtml(d) : 'the next show (nothing announced yet)');
   // One status line, in the subtitle, above the fold — not a separate strip repeating it.
   els.heroSubtitle.innerHTML = `Predicting <b>${targetLabel}</b>, from the <b>${showsInFullWindow}</b> shows between <b>${startDate}</b> and <b>${st.end}</b>. `
     + `A <b>statistically honest guess</b> at the next Phish setlist, built from all <b>__SHOW_COUNT__ shows</b> and <b>__SONG_COUNT__ songs</b> since 1983 and refreshed daily from phish.net &mdash; it knows the current rotation, who's overdue, what opens, what closes, and what follows the big jam.`;
@@ -3682,7 +3686,7 @@ function render() {
     + ((runMates.size || RUN_DEBT_STATE.owed || kindLine) && themePool ? '<br>' : '')
     + (themePool ? `<span style="color:var(--series-2);font-weight:600;">Playing it like <b>${els.themeYear.value}</b>: restricted to the <b>${rows.filter(r => !r.offTheme && !r.deepDormant).length}</b> songs the band played that year.</span>` : '');
   els.heroFlags.style.display = els.heroFlags.innerHTML ? '' : 'none';
-  const targetShort = target ? `${target.venue} &middot; ${target.date}` : `next show after ${st.end}`;
+  const targetShort = target ? `${escHtml(target.venue)} &middot; ${escHtml(target.date)}` : `next show after ${escHtml(st.end)}`;
   els.calSummary.innerHTML = cal.n > 0
     ? `Calibration: refit on <b>${cal.n}</b> shows (${cal.from} &rarr; ${cal.to}) at these exact settings`
     : `Calibration: static fallback (not enough prior shows at this "as of" date)`;
@@ -3707,7 +3711,7 @@ function render() {
   // contradiction, which is the fastest way to make an honest page look sloppy.
   els.setlistLede.innerHTML = showingOfficial
     ? `This is <b>the official call</b> &mdash; the single prediction this site commits to before the show `
-      + `and grades itself on afterwards. One list per show, locked, never re-rolled. `
+      + `and grades itself on afterwards. One list per show, final from midday Eastern on show day and never changed after that. `
       + `Want a different night instead? Hit <b>Spin Another Setlist</b>. Click any song for its history.`
     : (slModeSample
       ? `Here's <b>one plausible night</b>, drawn song by song from each song's real odds. Not feeling this one? `
@@ -3751,7 +3755,7 @@ function render() {
           // the column header already says it). They describe the CALL, not the outcome.
           const role = setKey === 'e' ? '' : (i === 0 ? 'opener' : (i === arr.length - 1 ? 'closer' : ''));
           const gl = place === 'slot' ? '&#9678;' : (hit ? '&#10003;' : '&#9675;');
-          return `<div class="set-song${cls}"><span class="sname">${playedSet ? `<span class="tick">${gl}</span>` : ''}<span class="songlink" data-sid="${r.id}">${r.name}</span>${segHtml(r.seg)}${role ? `<span class="role">${role}</span>` : ''}${placementBadge(place)}</span><span class="sprob">${r.dur != null ? r.dur.toFixed(1) : '~' + DEFAULT_DUR.toFixed(1)}\u2032${r.pred != null ? ' \u00b7 ' + pct(r.pred) + '%' : ''}</span></div>`;
+          return `<div class="set-song${cls}"><span class="sname">${playedSet ? `<span class="tick">${gl}</span>` : ''}<span class="songlink" data-sid="${r.id}">${escHtml(r.name)}</span>${segHtml(r.seg)}${role ? `<span class="role">${role}</span>` : ''}${placementBadge(place)}</span><span class="sprob">${r.dur != null ? r.dur.toFixed(1) : '~' + DEFAULT_DUR.toFixed(1)}\u2032${r.pred != null ? ' \u00b7 ' + pct(r.pred) + '%' : ''}</span></div>`;
         }).join('')}
       </div>`;
     };
@@ -3763,28 +3767,28 @@ function render() {
       const missed = [...playedSet].filter(id => !called.has(id));
       grid += `<div class="set-block"><h3>Played, not called<span style="float:right;font-weight:400;letter-spacing:0;text-transform:none;color:var(--text-muted);">${missed.length}</span></h3>`
         + (missed.length
-            ? missed.map(id => `<div class="set-song"><span class="sname"><span class="songlink" data-sid="${id}">${nameOfId(id)}</span></span></div>`).join('')
+            ? missed.map(id => `<div class="set-song"><span class="sname"><span class="songlink" data-sid="${id}">${escHtml(nameOfId(id))}</span></span></div>`).join('')
             : `<div class="set-song"><span class="sname" style="color:var(--text-muted);">${pl.live ? 'nothing yet' : 'nothing \u2014 every song played was called'}</span></div>`)
         + '</div>';
     }
     els.setlistGrid.innerHTML = grid;
 
     els.officialNote.classList.remove('hidden');
-    const commit = `Committed by the build on <b>${prettyStamp(officialFor.snapAt)}</b>`;
+    const commit = `Committed by the build on <b>${escHtml(prettyStamp(officialFor.snapAt))}</b>`;
     if (pl && pl.live) {
       els.officialNote.innerHTML = `<span class="live-dot"></span><b>Show in progress.</b> `
         + `<b>${hitsIn(allIds)}</b> of <b>${allIds.length}</b> called songs played so far `
         + `(${playedSet.size} on stage).${slotLine} ${commit} and locked &mdash; the list is fixed, only the ticks move. `
-        + `Updated ${pl.updated || 'just now'}.`;
+        + `Updated ${escHtml(pl.updated || 'just now')}.`;
     } else if (officialFor.graded && officialFor.res) {
-      els.officialNote.innerHTML = `Committed <b>before</b> ${officialFor.date} and graded afterwards &mdash; not a hindsight pick. `
+      els.officialNote.innerHTML = `Committed <b>before</b> ${escHtml(officialFor.date)} and graded afterwards &mdash; not a hindsight pick. `
         + `It hit <b>${officialFor.res.hitOf}</b> of its ${officialFor.res.nOf} songs.${slotLine} See the Track Record tab for the full breakdown. `
         + `Hit <b>Spin Another Setlist</b> for a fresh random draw instead.`;
     } else if (playedSet) {
       els.officialNote.innerHTML = `${commit}. The show has been played &mdash; <b>${hitsIn(allIds)}</b> of `
         + `${allIds.length} called songs hit.${slotLine} It is still awaiting its official grade, which the next daily build does automatically.`;
     } else {
-      els.officialNote.innerHTML = `${commit} and locked until the show is graded &mdash; `
+      els.officialNote.innerHTML = `${commit}${officialFor.firstSnapAt ? ` (first made ${escHtml(prettyStamp(officialFor.firstSnapAt))}, re-made since with the current model)` : ''}. It becomes final at midday Eastern on show day &mdash; `
         + `a consensus of 500 generator runs at default settings, not one lucky spin. `
         + `Hit <b>Spin Another Setlist</b> to draw a plausible night instead.`;
     }
@@ -3798,7 +3802,7 @@ function render() {
     const block = (title, arr, mins, setKey) => `
       <div class="set-block">
         <h3>${title}<span style="float:right;font-weight:400;letter-spacing:0;text-transform:none;color:var(--text-muted);">~${Math.round(realMin(setKey === 's3' ? 's2' : setKey, mins))} min</span></h3>
-        ${arr.map(r => `<div class="set-song"><span class="sname"><span class="songlink" data-sid="${r.id}">${r.name}</span>${segHtml(r.seg)}${r.role ? `<span class="role">${r.role}</span>` : ''}${r.isBustout ? '<span class="badge bust">bustout</span>' : ''}${r.cool ? '<span class="badge cool">cool-down</span>' : ''}</span><span class="sprob">${r.dur != null ? r.dur.toFixed(1) : '~' + DEFAULT_DUR.toFixed(1)}\u2032 \u00b7 ${pct(r.pred)}%</span></div>`).join('')}
+        ${arr.map(r => `<div class="set-song"><span class="sname"><span class="songlink" data-sid="${r.id}">${escHtml(r.name)}</span>${segHtml(r.seg)}${r.role ? `<span class="role">${r.role}</span>` : ''}${r.isBustout ? '<span class="badge bust">bustout</span>' : ''}${r.cool ? '<span class="badge cool">cool-down</span>' : ''}</span><span class="sprob">${r.dur != null ? r.dur.toFixed(1) : '~' + DEFAULT_DUR.toFixed(1)}\u2032 \u00b7 ${pct(r.pred)}%</span></div>`).join('')}
       </div>`;
     els.setlistGrid.innerHTML = block('Set 1', sl.set1, sl.minutes.s1, 's1')
       + (sl.costume ? COSTUME_BLOCK : block('Set 2', sl.set2, sl.minutes.s2, 's2'))
@@ -3812,7 +3816,7 @@ function render() {
     els.mlBody.innerHTML = top.map((r, i) => `
       <tr>
         <td>${i + 1}</td>
-        <td class="song-name"><span class="songlink" data-sid="${r.id}">${r.name}</span>${r.isBustout ? '<span class="badge bust">bustout</span>' : ''}</td>
+        <td class="song-name"><span class="songlink" data-sid="${r.id}">${escHtml(r.name)}</span>${r.isBustout ? '<span class="badge bust">bustout</span>' : ''}</td>
         <td>${(r.freq * 100).toFixed(1)}%</td>
         <td>${r.gap != null ? r.gap : '—'}</td>
         <td>${r.avgGap != null ? r.avgGap.toFixed(1) : '—'}</td>
@@ -3841,14 +3845,14 @@ function render() {
       .map(r => ({ r, p: r.pred * r.slotP[slot] }))
       .sort((a, b) => b.p - a.p).slice(0, 10);
     return `<div class="set-block"><h3>${label}</h3>${top.map((x, i) => `
-      <div class="set-song"><span class="sname" style="font-size:12.5px;"><span style="color:var(--text-muted);font-variant-numeric:tabular-nums;">${i + 1}.</span> <span class="songlink" data-sid="${x.r.id}">${x.r.name}</span></span><span class="sprob">${(x.p * 100).toFixed(1)}%</span></div>`).join('')}</div>`;
+      <div class="set-song"><span class="sname" style="font-size:12.5px;"><span style="color:var(--text-muted);font-variant-numeric:tabular-nums;">${i + 1}.</span> <span class="songlink" data-sid="${x.r.id}">${escHtml(x.r.name)}</span></span><span class="sprob">${(x.p * 100).toFixed(1)}%</span></div>`).join('')}</div>`;
   }).join('');
 
   const topPred = rows.slice().sort((a, b) => b.pred - a.pred).filter(r => r.pred > 0).slice(0, 15);
   const maxPred = topPred.length ? topPred[0].pred : 1;
   els.predictChart.innerHTML = topPred.map(r => `
     <div class="bar-row">
-      <div class="bar-label" title="${r.name}">${r.name}</div>
+      <div class="bar-label" title="${escHtml(r.name)}">${escHtml(r.name)}</div>
       <div class="bar-track"><div class="bar-fill predict" style="width:${Math.max(1, r.pred / maxPred * 100)}%"></div></div>
       <div class="bar-value">${pct(r.pred)}%</div>
     </div>`).join('');
@@ -3858,7 +3862,7 @@ function render() {
   const maxB = busts.length ? busts[0].pred : 1;
   els.bustChart.innerHTML = busts.map(r => `
     <div class="bar-row">
-      <div class="bar-label" title="${r.name}">${r.name} <span style="color:var(--text-muted)">(${r.gap})</span></div>
+      <div class="bar-label" title="${escHtml(r.name)}">${escHtml(r.name)} <span style="color:var(--text-muted)">(${r.gap})</span></div>
       <div class="bar-track"><div class="bar-fill predict" style="width:${Math.max(1, r.pred / maxB * 100)}%"></div></div>
       <div class="bar-value">${(r.pred * 100).toFixed(1)}%</div>
     </div>`).join('') || '<p class="note">No dormant candidates.</p>';
@@ -3866,7 +3870,7 @@ function render() {
   const maxPredAll = Math.max(0.0001, ...fp.map(r => r.pred));
   els.tbodyPredict.innerHTML = fp.slice(0, 400).map(r => `
     <tr>
-      <td class="song-name"><span class="songlink" data-sid="${r.id}">${r.name}</span>${r.isBustout ? '<span class="badge bust">bustout</span>' : ''}${tierChip(r.pred)}</td>
+      <td class="song-name"><span class="songlink" data-sid="${r.id}">${escHtml(r.name)}</span>${r.isBustout ? '<span class="badge bust">bustout</span>' : ''}${tierChip(r.pred)}</td>
       <td class="pred-cell"><div class="pred-bar-bg" style="width:${(r.pred / maxPredAll * 60).toFixed(1)}%"></div><span class="pred-text">${(r.pred * 100).toFixed(1)}%</span></td>
       <td>${(r.freq * 100).toFixed(1)}%</td>
       <td>${r.gap != null ? r.gap : '—'}</td>
@@ -3891,14 +3895,14 @@ function render() {
   const maxFreq = topFreq.length ? topFreq[0].freq : 1;
   els.freqChart.innerHTML = topFreq.map(r => `
     <div class="bar-row">
-      <div class="bar-label" title="${r.name}">${r.name}</div>
+      <div class="bar-label" title="${escHtml(r.name)}">${escHtml(r.name)}</div>
       <div class="bar-track"><div class="bar-fill freq" style="width:${Math.max(1, r.freq / maxFreq * 100)}%"></div></div>
       <div class="bar-value">${pct(r.freq)}%</div>
     </div>`).join('');
   const maxFreqAll = Math.max(0.0001, ...ff.map(r => r.freq));
   els.tbodyFreq.innerHTML = ff.slice(0, 400).map(r => `
     <tr>
-      <td class="song-name"><span class="songlink" data-sid="${r.id}">${r.name}</span></td>
+      <td class="song-name"><span class="songlink" data-sid="${r.id}">${escHtml(r.name)}</span></td>
       <td>${r.showsPlayed}</td>
       <td>${r.showsInWindow}</td>
       <td class="freq-cell"><div class="freq-bar-bg" style="width:${(r.freq / maxFreqAll * 60).toFixed(1)}%"></div><span class="freq-text">${(r.freq * 100).toFixed(1)}%</span></td>
@@ -4029,7 +4033,7 @@ els.bustGapLocal.addEventListener('change', () => syncBustGap(els.bustGapLocal))
 // client-side. Ids resolve through SONG_BY_ID so the log file stays small.
 function renderTrackRecord() {
   const log = (PRED_LOG && PRED_LOG.entries) || [];
-  const nameOf = id => { const s = SONG_BY_ID.get(id); return s ? s.name : '?'; };
+  const nameOf = id => { const s = SONG_BY_ID.get(id); return s ? escHtml(s.name) : '?'; };   // HTML-safe: every use below is markup
   const live = log.filter(e => !e.backfill), bf = log.filter(e => e.backfill);
   const gradedLive = live.filter(e => e.graded && e.res), gradedBf = bf.filter(e => e.graded && e.res);
 
@@ -4063,18 +4067,18 @@ function renderTrackRecord() {
       const all = officialIds(pending.official);
       l.innerHTML = `<span class="live-dot"></span><b>Show in progress.</b> `
         + `<b>${hitsIn(all)}</b> of <b>${all.length}</b> called songs played so far `
-        + `(${playedSet.size} songs on stage). Committed by the build on <b>${prettyStamp(pending.snapAt)}</b> — `
-        + `the list is fixed; only the ticks move. Updated ${pl.updated || 'just now'}.`;
+        + `(${playedSet.size} songs on stage). Committed by the build on <b>${escHtml(prettyStamp(pending.snapAt))}</b> — `
+        + `the list is fixed; only the ticks move. Updated ${escHtml(pl.updated || 'just now')}.`;
     } else if (pendingStale) {
       // Every ungraded entry is in the past, so this one is waiting on a build that has not
       // run (or on a setlist phish.net has not posted). Say so rather than presenting a
       // finished show as if it were the next one — a stale headline with no explanation is
       // the thing that makes a track record look untrustworthy.
-      l.innerHTML = `Committed by the build on <b>${prettyStamp(pending.snapAt)}</b> for <b>${pending.date}</b>, `
+      l.innerHTML = `Committed by the build on <b>${escHtml(prettyStamp(pending.snapAt))}</b> for <b>${escHtml(pending.date)}</b>, `
         + `which has already happened &mdash; it is still waiting to be graded, which the next `
         + `daily build does automatically once phish.net has posted the setlist.`;
     } else {
-      l.innerHTML = `Committed by the build on <b>${prettyStamp(pending.snapAt)}</b>. This exact list is what gets graded after the show.`;
+      l.innerHTML = `Committed by the build on <b>${escHtml(prettyStamp(pending.snapAt))}</b>${pending.firstSnapAt ? ` (first made ${escHtml(prettyStamp(pending.firstSnapAt))}, re-made since with the current model)` : ''}. It becomes final at midday Eastern on show day; the list as it stands then is what gets graded.`;
     }
     const block = (title, ids, setKey) => {
       // Same stable (hashed, not rolled) marks the Predicted Setlist tab shows for this call,
@@ -4137,7 +4141,7 @@ function renderTrackRecord() {
       const slotN = officialSets(pending.official).filter(([, ids]) => ids)
         .reduce((a, [, ids, k]) => a + ids.filter((id, i) => placementOf(plNow, id, k, i, ids.length) === 'slot').length, 0);
       liveNow = `<div class="tr-live"><div class="tr-live-hd"><span class="live-dot"></span>`
-        + `Tonight &mdash; ${pending.venue} &middot; ${pending.date} <em>(in progress, not yet graded)</em></div>`
+        + `Tonight &mdash; ${escHtml(pending.venue)} &middot; ${escHtml(pending.date)} <em>(in progress, not yet graded)</em></div>`
         + statRow('now', [
             [`${hitOf}<small>/${all.length}</small>`, 'official-call hits'],
             [`${hit20}<small>/${(pending.top20 || []).length}</small>`, 'top-20 hits'],
@@ -4184,7 +4188,7 @@ function renderTrackRecord() {
     const rec = g ? Math.round(100 * e.res.hit20 / Math.max(1, e.res.played)) + '%' : '\u2014';
     return `
     <tr class="tr-row ${cls}" data-tr="${i}">
-      <td>${e.date}</td><td>${e.venue}${e.city ? ', ' + e.city : ''}${e.runN ? ` <span class="miss">(${e.runN})</span>` : ''}</td>
+      <td>${escHtml(e.date)}</td><td>${escHtml(e.venue)}${e.city ? ', ' + escHtml(e.city) : ''}${e.runN ? ` <span class="miss">(${escHtml(e.runN)})</span>` : ''}</td>
       <td>${g ? `<b>${e.res.hitOf}</b> / ${e.res.nOf}` : 'awaiting show'}</td>
       <td>${g ? `<b>${e.res.hit20}</b> / 20` : '\u2014'}</td>
       <td>${rec}</td>
@@ -4211,7 +4215,7 @@ function renderTrackRecord() {
         <div><h4>They played, we never had (${missedByUs.length})</h4><ul>${missedByUs.map(id => `<li class="miss">${nameOf(id)}</li>`).join('') || '<li class="miss">nothing \u2014 every song was on one of our lists</li>'}</ul></div>
       </div>
       <p class="prov">Opener: they opened with <b>${realOpen != null ? nameOf(realOpen) : '\u2014'}</b>; we called <b>${nameOf(e.official.s1[0])}</b>${(e.open5 || []).length ? `, with ${e.open5.map(nameOf).join(', ')} as the five candidates` : ''}.
-        ${e.backfill ? 'Computed retroactively on ' : 'Committed by the build on '}<b>${e.snapAt}</b>${e.backfill ? '' : ' \u2014 the commit that added this row is in the repo\u2019s git history, timestamped before the show'}.</p>
+        ${e.backfill ? 'Computed retroactively on ' : 'Committed by the build on '}<b>${escHtml(e.snapAt)}</b>${e.backfill ? '' : ' \u2014 the commit that added this row is in the repo\u2019s git history, timestamped before the show'}.</p>
     </td></tr>`;
   };
 
@@ -4262,7 +4266,7 @@ function showSongCard(sid) {
   lines.push(`Typical length: ${durTxt}${slotTxt}.`);
   if (r && r.runRepeat) lines.push(`<b>Already played earlier in this run</b> &mdash; ruled out for this show. Phish doesn't repeat a song within a run: 10 times in about 12,500 chances since 2009, nearly all gags.`);
   if (r && r.pred > 0) lines.push(`Chance at the show you're predicting: <b>${(r.pred * 100).toFixed(1)}%</b>.`);
-  $('scTitle').innerHTML = `${song.name}${song.cover ? ' <span class="slot-tag">non-original</span>' : ''}`;
+  $('scTitle').innerHTML = `${escHtml(song.name)}${song.cover ? ' <span class="slot-tag">non-original</span>' : ''}`;
   $('scSub').textContent = `Debuted ${song.debut}`;
   $('scBody').innerHTML = lines.map(l => `<p class="sc-line">${l}</p>`).join('');
   $('scLink').href = 'https://phish.net/song/' + pnetSlug(song.name);

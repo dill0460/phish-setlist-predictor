@@ -34,8 +34,10 @@ const CHAINS = [
   { names: ['The Horse', 'Silent in the Morning'], mode: 'adjacent' },
 ];
 
-// Enforce the chains on an assembled call, IN PLACE. `arrs` is [set1, set2, encore] as id
-// arrays; `idOf` maps names to ids. Deterministic throughout (a re-run commits an identical
+// Enforce the chains on an assembled call, IN PLACE. `arrs` is the call's sets in show order as id
+// arrays, the encore LAST: [set1, set2, encore], or [set1, set2, set3, encore] on a three-set night
+// (NYE; Halloween, where set 2 is the empty costume slot). Every set has to be handed over: a song
+// sitting in a set these rules cannot see looks missing to them. `idOf` maps names to ids. Deterministic throughout (a re-run commits an identical
 // call); count-neutral swaps take the last unbonded song — never index 0 of set 1, which is
 // the graded opener; already-satisfied chains are left byte-identical.
 function enforceChains(arrs, idOf) {
@@ -79,7 +81,7 @@ function enforceChains(arrs, idOf) {
         home.splice(home.indexOf(dep), 1);
         home.push(dep);
       } else {                                 // earlier set: send it to its modal home, the
-        const encore = arrs[2];                // encore, as the finale (count-neutral swap)
+        const encore = arrs[arrs.length - 1];  // encore, as the finale (count-neutral swap)
         da.splice(da.indexOf(dep), 1);
         let swap = -1;
         for (let i = encore.length - 1; i >= 0; i--) if (!bonded.has(encore[i])) { swap = i; break; }
@@ -156,7 +158,7 @@ function completePairs(arrs, idOf, o = {}) {
     const a = idOf(anc), d = idOf(dep);
     if (a == null || d == null || !findArr(a) || findArr(d)) continue;
     if (o.blocked && o.blocked(d)) continue;
-    const home = dest === 'encore' ? arrs[2] : findArr(a);
+    const home = dest === 'encore' ? arrs[arrs.length - 1] : findArr(a);   // the encore is always last
     let victim = -1, vw = Infinity;
     for (let i = home.length - 1; i >= 0; i--) {       // ties go to the later seat
       const id = home[i];
@@ -170,6 +172,24 @@ function completePairs(arrs, idOf, o = {}) {
     added.push({ dep: dep, anchor: anc });
   }
   return added;
+}
+
+// Running order of one set of the call. `stat` maps song id -> the draw counts buildConsensus keeps.
+function orderSet(arr, stat, openKey, closeKey, k) {
+  if (arr.length < 2) return arr;
+  const by = key => (x, y) => (stat.get(y)?.[key] || 0) - (stat.get(x)?.[key] || 0);
+  const rest = arr.slice();
+  rest.sort(by(openKey)); const opener = rest.shift();
+  rest.sort(by(closeKey)); const closer = rest.shift();   // most often the closer (pop() here took the LEAST often)
+  const at = id => { const t = stat.get(id); return t && t['posN' + k] ? t['pos' + k] / t['posN' + k] : 0.5; };
+  rest.sort((x, y) => (at(x) - at(y)) || ((stat.get(y)?.n || 0) - (stat.get(x)?.n || 0)));
+  return [opener, ...rest, ...(closer != null ? [closer] : [])];
+}
+
+// The sets of a committed call (an entry's `official`), in show order with the encore last, as
+// the SAME arrays, so the pair rules can fix it in place. Set 3 exists on NYE and Halloween calls.
+function officialArrays(o) {
+  return [o.s1, o.s2, ...(o.s3 && o.s3.length ? [o.s3] : []), o.e];
 }
 
 function buildConsensus(E, opts = {}) {
@@ -285,16 +305,7 @@ function buildConsensus(E, opts = {}) {
   // Middles in running order: the average slot each song was drawn into across the draws (it used
   // to be the vote count, which put the most likely song second whatever its habit). A song never
   // drawn into this set's middle sits mid-set; ties fall back to the vote count.
-  const order = (arr, openKey, closeKey, k) => {
-    if (arr.length < 2) return arr;
-    const by = key => (x, y) => (stat.get(y)?.[key] || 0) - (stat.get(x)?.[key] || 0);
-    const rest = arr.slice();
-    rest.sort(by(openKey)); const opener = rest.shift();
-    rest.sort(by(closeKey)); const closer = rest.pop();
-    const at = id => { const t = stat.get(id); return t && t['posN' + k] ? t['pos' + k] / t['posN' + k] : 0.5; };
-    rest.sort((x, y) => (at(x) - at(y)) || ((stat.get(y)?.n || 0) - (stat.get(x)?.n || 0)));
-    return [opener, ...rest, ...(closer != null ? [closer] : [])];
-  };
+  const order = (arr, openKey, closeKey, k) => orderSet(arr, stat, openKey, closeKey, k);
   const s1o = order(s1, 'open1', 'close1', '1');
   const s2o = order(s2, 'open2', 'close2', '2');
   const eo = e.slice().sort((x, y) => (stat.get(x)?.finale || 0) - (stat.get(y)?.finale || 0)); // finale last
@@ -309,9 +320,15 @@ function buildConsensus(E, opts = {}) {
   // Anchor present, dependent missing: seat the dependent (see COMPLETE THE PAIRS above). Runs
   // AFTER ordering so the dependent lands at its real spacing from the anchor instead of wherever
   // the vote sort would put it, and so the opener / closer seats are known and protected.
-  const pairsAdded = completePairs([s1o, s2o, eo], idOf, {
+  // Set 3 goes in too. It used to be left out, so a dependent seated in set 3 looked missing and
+  // was seated a second time: replayed, the 2022 and 2024 NYE calls each carried Weekapaug Groove
+  // twice. The two songs that open a NYE midnight set (Auld Lang Syne, the song of the year) keep
+  // their seats.
+  const sets = [s1o, s2o, ...(s3o.length ? [s3o] : []), eo];
+  const nyeHead = c.special === 'nye' ? [idOf('Auld Lang Syne'), c.soy].filter(id => id != null && s3o.includes(id)) : [];
+  const pairsAdded = completePairs(sets, idOf, {
     weak: id => stat.get(id)?.n || 0,
-    protect: (id, arr) => arr[arr.length - 1] === id || (arr !== eo && arr[0] === id),
+    protect: (id, arr) => arr[arr.length - 1] === id || (arr !== eo && arr[0] === id) || (arr === s3o && nyeHead.includes(id)),
     blocked: id => { const r = rowById.get(id); return !r || r.runRepeat || r.offTheme || r.pred <= 0.002; },
   });
 
@@ -323,7 +340,9 @@ function buildConsensus(E, opts = {}) {
   // 98.4%, anchor first ~100%). Anchor's set wins; chain members move in beside it in
   // canonical order; every move swaps the weakest unbonded song back the other way so the
   // set sizes hold. Deterministic — no randomness — so a re-run still commits an identical call.
-  enforceChains([s1o, s2o, eo], idOf);
+  enforceChains(sets, idOf);
+  // a chain move must not unseat the midnight openers
+  if (nyeHead.length) { const rest = s3o.filter(id => !nyeHead.includes(id)); s3o.length = 0; s3o.push(...nyeHead, ...rest); }
 
   const withNames = ids => ids.map(id => ({ id, name: nameOf(id), share: +((stat.get(id)?.n || 0) / draws).toFixed(3) }));
   // Ranked opener candidates, scored the same way the Fantasy picks score an opener:
@@ -340,4 +359,4 @@ function buildConsensus(E, opts = {}) {
   };
 }
 
-module.exports = { buildConsensus, hashSeed, enforceChains, completePairs, CHAINS };
+module.exports = { buildConsensus, hashSeed, enforceChains, completePairs, orderSet, officialArrays, CHAINS };
