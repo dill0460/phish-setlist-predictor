@@ -51,7 +51,14 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     steps:
+      # The NEWEST commit on the branch, not the commit that triggered this run. Runs queue one at
+      # a time (see concurrency above), and by the time a queued run starts, the run before it has
+      # pushed a rebuilt index.html. Building from the triggering commit meant the second of two
+      # uploads rebuilt from a tree without the first one's output, could not be put on top of it,
+      # and failed, leaving the site on the build made from the OLDER files.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
 
       - uses: actions/setup-python@v5
         with:
@@ -92,17 +99,44 @@ jobs:
           PHISHNET_API_KEY: ${{ secrets.PHISHNET_API_KEY }}
         run: node live.js
 
+      # The live poller can push while this job is building, and both write index.html. The old
+      # step ran "git pull --rebase ... || true": when the rebase hit that conflict the error was
+      # swallowed, git was left half way through the rebase, and "git push" then failed.
+      #
+      # Now: try the simple rebase-and-push. If it does not go through, put this build's files
+      # (index.html and data/, nothing else) on top of whatever is on the branch now, let live.js
+      # re-tick tonight's show into the rebuilt page so the poller's newer state is not lost, and
+      # try again. Only generated files are ever committed, so a source file someone uploaded in
+      # the meantime is never overwritten; their upload starts its own rebuild.
       - name: Commit if anything changed
+        env:
+          BRANCH: ${{ github.ref_name }}
+          PHISHNET_API_KEY: ${{ secrets.PHISHNET_API_KEY }}
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add index.html data/
           if git diff --staged --quiet; then
             echo "No new shows — nothing to commit."
-          else
-            git commit -m "Refresh setlist data ($(TZ=America/New_York date +%Y-%m-%d))"
-            # The live poller may have pushed while this was building. Rebase rather than
-            # force: its commit is real state we do not want to throw away.
-            git pull --rebase --autostash origin ${{ github.ref_name }} || true
-            git push
+            exit 0
           fi
+          MSG="Refresh setlist data ($(TZ=America/New_York date +%Y-%m-%d))"
+          git commit -m "$MSG"
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin "$BRANCH" && git push origin "HEAD:$BRANCH"; then
+              exit 0
+            fi
+            echo "Push attempt $attempt did not go through — rebuilding the commit on top of the branch as it is now."
+            git rebase --abort 2>/dev/null || true
+            git fetch origin "$BRANCH"
+            git reset -q "origin/$BRANCH"
+            node live.js || true
+            git add index.html data/
+            if git diff --staged --quiet; then
+              echo "The branch already has this build."
+              exit 0
+            fi
+            git commit -m "$MSG"
+          done
+          echo "::error::Could not push the rebuilt site after 3 attempts."
+          exit 1

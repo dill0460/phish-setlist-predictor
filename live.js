@@ -36,15 +36,14 @@ const OUT = path.join(HERE, 'data', 'live_setlist.json');
 const KEY = (process.env.PHISHNET_API_KEY || '').trim();
 const UA = { 'User-Agent': 'phish-setlist-predictor (github.com/dill0460)' };
 
-// WHICH SHOW is tonight — Mountain, matching build.py's date boundary and phish.net's own
-// dating of a show by its local start date. NOT Eastern: an 8pm PT show is already past
-// midnight Eastern by its second set, so an Eastern "today" would roll the date over mid-show
-// and start polling for tomorrow's show while tonight's is still playing.
-function showDate() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date());
-}
+// WHICH SHOW is tonight — the shared show-day rule (showDay in grade.js; build.py and the page
+// use the same one): the show dated D is tonight's until 08:30 UTC on D+1. This used to be the
+// Mountain date, which rolls over at 11pm Pacific: for the last hour of a West Coast show every
+// poll asked for TOMORROW'S setlist, found none, and wiped tonight's live file, so the end of
+// set 2 and the encore were never ticked. NOT Eastern either: that rolls over mid-show for
+// every zone west of it.
+const { showDay } = require('./grade.js');
+function showDate() { return showDay(Date.now()); }
 // The clock a visitor reads — Eastern, like every other time on the site.
 function stampET() {
   return new Intl.DateTimeFormat('en-US', {

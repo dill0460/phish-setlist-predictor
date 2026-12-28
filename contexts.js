@@ -30,9 +30,15 @@ const crypto = require('crypto');
 const { buildEngine } = require('./harness.js');
 
 const HERE = __dirname;
-const TPL = path.join(HERE, 'app_template.html');
-const IDX = path.join(HERE, 'index.html');
-const CACHE = path.join(HERE, 'data', 'context_cache.json');
+// The Action runs this with no settings: it reads and rewrites the real page. backtest.js runs it
+// with CONTEXT_INDEX_OUT (and CONTEXT_UNTIL) to get a COPY of the page whose corrections were
+// learned only from shows before the test window; in that mode the real page and data/ are
+// never written, and the replay cache goes wherever CONTEXT_CACHE says (nowhere if unset).
+const TPL = process.env.CONTEXT_TEMPLATE || path.join(HERE, 'app_template.html');
+const IDX = process.env.CONTEXT_INDEX || path.join(HERE, 'index.html');
+const IDX_OUT = process.env.CONTEXT_INDEX_OUT || IDX;
+const COPY_ONLY = !!process.env.CONTEXT_INDEX_OUT;
+const CACHE = process.env.CONTEXT_CACHE || (COPY_ONLY ? null : path.join(HERE, 'data', 'context_cache.json'));
 const OUT = path.join(HERE, 'data', 'context_corrections.json');
 const SINCE = process.env.CONTEXT_SINCE || '2010-01-01';
 // Learn only from shows BEFORE this date (backtesting the pipeline honestly); default: all.
@@ -49,10 +55,10 @@ const idxText = fs.readFileSync(IDX, 'utf8');
 // The replay must see the model WITHOUT the corrections it is about to learn.
 const RE = /const CONTEXT_CORR = [\s\S]*?;[ \t\r]*(?:\/\/[^\n]*)?\n/;
 if (!RE.test(idxText)) { console.log('index.html has no CONTEXT_CORR slot (old template) — nothing to do'); process.exit(0); }
-const tmp = path.join(HERE, 'data', '.contexts_index.tmp.html');
+const tmp = path.join(require('os').tmpdir(), `contexts_index.${process.pid}.tmp.html`);
 fs.writeFileSync(tmp, idxText.replace(RE, 'const CONTEXT_CORR = null;\n'));
-const E = buildEngine(TPL, tmp);
-fs.unlinkSync(tmp);
+let E;
+try { E = buildEngine(TPL, tmp); } finally { fs.unlinkSync(tmp); }
 if (!E.contextsOf || !E.songCatsFor) { console.log('template has no contextsOf()/songCatsFor() — nothing to do'); process.exit(0); }
 
 // engine version: the script block of the template (the page text can change without a replay)
@@ -64,6 +70,7 @@ const today = new Date().toISOString().slice(0, 10);
 const ageDays = d => (Date.parse(today) - Date.parse(d)) / 864e5;
 let cache = { engine: engineHash, since: SINCE, built: today, shows: {} };
 try {
+  if (!CACHE) throw new Error('no cache in this mode');
   const c = JSON.parse(fs.readFileSync(CACHE, 'utf8'));
   if (c.engine !== engineHash || c.since !== SINCE) console.log(`engine changed (${c.engine} -> ${engineHash}): replaying every show since ${SINCE}`);
   else if (!c.built || ageDays(c.built) > 28) console.log(`cache is ${c.built ? Math.round(ageDays(c.built)) + ' days' : 'of unknown age'} old: replaying every show since ${SINCE}`);
@@ -96,7 +103,7 @@ for (let t = 1; t < S.length; t++) {
 // drop shows that left the history (a soundcheck removed upstream, a corrected date)
 const known = new Set(S.map(s => s.date));
 for (const d of Object.keys(cache.shows)) if (!known.has(d)) delete cache.shows[d];
-fs.writeFileSync(CACHE, JSON.stringify(cache));
+if (CACHE) { fs.mkdirSync(path.dirname(CACHE), { recursive: true }); fs.writeFileSync(CACHE, JSON.stringify(cache)); }
 console.log(`context replay: ${replayed} new, ${Object.keys(cache.shows).length} cached (${Math.round((Date.now() - t0) / 1000)}s)`);
 
 // 1. SONG PATTERNS (tour repeats, song age), learned against the bare model
@@ -157,7 +164,7 @@ for (const [ctx, g] of Object.entries(agg)) {
   }
   out.songs[ctx] = m;
 }
-fs.writeFileSync(OUT, JSON.stringify(out));
+if (!COPY_ONLY) fs.writeFileSync(OUT, JSON.stringify(out));
 const names = new Map(E.SONGS.map(s => [s.id, s.name]));
 console.log('  song patterns: ' + Object.entries(cats).sort().map(([k, v]) => `${k} x${v}`).join(', '));
 for (const ctx of Object.keys(out.songs)) {
@@ -165,5 +172,7 @@ for (const ctx of Object.keys(out.songs)) {
   console.log(`  ${ctx.padEnd(10)} ${String(out.nights[ctx]).padStart(4)} nights, size x${out.size[ctx]}; most under-predicted: ${top.join(', ')}`);
 }
 // patch the built page so it ships what was learned (same pattern as snapshot.js and PRED_LOG)
-fs.writeFileSync(IDX, idx.replace(RE, `const CONTEXT_CORR = ${JSON.stringify({ cats: out.cats, size: out.size, songs: out.songs })};\n`));
-console.log(`wrote ${path.relative(HERE, OUT)} and patched index.html`);
+fs.mkdirSync(path.dirname(IDX_OUT), { recursive: true });
+fs.writeFileSync(IDX_OUT, idx.replace(RE, () => `const CONTEXT_CORR = ${JSON.stringify({ cats: out.cats, size: out.size, songs: out.songs })};\n`));
+console.log(COPY_ONLY ? `wrote a copy of the page with these corrections to ${path.relative(HERE, IDX_OUT)} (the real page is untouched)`
+                      : `wrote ${path.relative(HERE, OUT)} and patched index.html`);

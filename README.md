@@ -77,10 +77,33 @@ That fetches everything, recomputes every derived table, and writes `index.html`
 A scheduled GitHub Action runs it daily and commits the result, so the site stays
 current on its own.
 
+## The official call and the track record
+
+Each show gets one official call, made by the build and recorded in `data/predictions_log.json`.
+
+- **When it is made.** On the first build where the show is the next one on the schedule: the
+  morning after the previous show.
+- **When it is final.** At 17:00 UTC on the day of the show (noon Eastern in winter, 1pm in
+  summer). Until then every build re-makes it with the current model and data. That is not a
+  re-roll: the draw is seeded from the show date, so the same model on the same data gives the
+  identical call. A call that did change keeps the stamp of its first version (`firstSnapAt`).
+  Before this rule a call was frozen the moment it was first made, which for the first show of a
+  tour could be months ahead.
+- **When it is graded.** On the first build after the show. For three days the grade follows
+  phish.net's setlist (they are sometimes posted late or corrected); after that it never changes.
+- **What "tonight" means.** The show dated D is tonight's show until 08:30 UTC the next morning,
+  everywhere on the site and in every script. That is after any North American show has ended
+  and before the daily build at 09:00 UTC.
+
+If phish.net fails to return a year of setlists, the build stops and yesterday's site stays up.
+If the schedule request fails, the last good schedule is kept.
+
 ## Testing a change
 
 ```bash
-node test_ui.js                  # structural rules every generated night must obey
+node test_ui.js                  # structural rules every generated night must obey (seconds)
+node test_tools.js               # what the build scripts do to the track record, on a copy
+python -m unittest test_build    # build.py's download and safety rules, no network needed
 node backtest.js                 # the before/after scoreboard (about 10 minutes)
 node backtest.js --quick         # probabilities only (about a minute)
 node compare.js before.json after.json   # paired before/after, from backtest.js --json
@@ -88,7 +111,12 @@ node compare.js before.json after.json   # paired before/after, from backtest.js
 
 `backtest.js` predicts each of the last 150 shows using only the shows before it, then scores
 the top-20 list (how many were played), the Brier score (are the percentages honest?), the
-official call, and how realistic the generated nights look against real ones. Run
+official call, and how realistic the generated nights look against real ones. The learned
+corrections are part of "only the shows before it": by default they are re-learned from the
+shows before the test window, on a copy of the page (the first run after a template change
+takes several minutes). `--in-sample` scores the published page as it is, which flatters the
+result (6.94 against 6.73 top-20 hits a show when measured in December 2026). The tables
+`build.py` mines are still taken from the whole history. Run
 `node backtest.js --fetch-phishin` once to download the phish.in track times it uses for
 set lengths and running order.
 
